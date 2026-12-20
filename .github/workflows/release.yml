@@ -161,6 +161,56 @@ jobs:
             release-metadata.json
             UPGRADE_DIGESTS.txt
 
+      - name: Test release verification summary fixtures
+        run: bash scripts/test_release_verification_summary.sh
+
+      - name: Generate self-checked verification summary and release notes
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_COMMIT: ${{ github.sha }}
+          PREVIOUS_TAG: ${{ steps.prev_tag.outputs.prev_tag }}
+          PREVIOUS_DIGEST: ${{ steps.prev_digest.outputs.prev_hash }}
+        run: |
+          args=(--tag "$RELEASE_TAG" --commit "$RELEASE_COMMIT"
+            --wasm target/wasm32v1-none/release/streampay_contract.wasm
+            --metadata release-metadata.json --sums SHA256SUMS
+            --output verification-summary.md)
+          if [ -n "$PREVIOUS_TAG" ] && [ -n "$PREVIOUS_DIGEST" ]; then
+            args+=(--previous-tag "$PREVIOUS_TAG" --previous-digest "$PREVIOUS_DIGEST")
+          fi
+          bash scripts/release_verification_summary.sh "${args[@]}"
+          cat > release-notes.md <<'EOF'
+          ## StreamPay contract release
+
+          ### Wasm digest and upgrade verification
+          * **New Wasm SHA-256**: `${{ steps.digest.outputs.hash }}`
+          ${{ steps.prev_digest.outputs.prev_hash && format('* **Previous Wasm SHA-256 ({0})**: `{1}`', steps.prev_tag.outputs.prev_tag, steps.prev_digest.outputs.prev_hash) || '* **Previous Wasm SHA-256**: not available (first release)' }}
+
+          ### Verify before you deploy
+
+          `attestation.json` and `attestation.json.sig` are the signed statement for this release. Verify them from a trusted checkout with:
+
+          ```sh
+          scripts/verify_wasm.sh path/to/streampay_contract.wasm --tag ${{ github.ref_name }} --require-repro
+          ```
+
+          The signature is checked against `attestations/signing-key.pub` in your trusted checkout, never against a key downloaded alongside the artifact. To defend against a substituted public key, compare the signing-key fingerprint with the independently pinned value published below:
+
+          * **Signing key fingerprint**: `sha256:${{ env.key_fingerprint }}`
+
+          ```sh
+          scripts/verify_wasm.sh path/to/streampay_contract.wasm \
+            --tag ${{ github.ref_name }} --require-repro \
+            --fingerprint sha256:${{ env.key_fingerprint }}
+          ```
+
+          Before calling `execute_upgrade`, verify that the active on-chain bytecode hash matches the old release and the proposed new Wasm hash matches the digest above.
+
+          Rebuild independently with the pinned reproducible-build workflow and compare the resulting Wasm digest before deployment.
+
+          EOF
+          cat verification-summary.md >> release-notes.md
+
       - name: Create/edit release draft
         uses: softprops/action-gh-release@v3
         with:
@@ -172,62 +222,7 @@ jobs:
             UPGRADE_DIGESTS.txt
             attestations/${{ github.ref_name }}/attestation.json
             attestations/${{ github.ref_name }}/attestation.json.sig
-          body: |
-            ## StreamPay contract `${{ github.ref_name }}`
-
-            ### Wasm Digests (Upgrade Verification Matrix)
-            * **New Wasm SHA-256**: `${{ steps.digest.outputs.hash }}`
-            ${{ steps.prev_digest.outputs.prev_hash && format('* **Previous Wasm SHA-256 ({0})**: `{1}`', steps.prev_tag.outputs.prev_tag, steps.prev_digest.outputs.prev_hash) || '' }}
-
-            ### Verify before you deploy
-
-            `attestation.json` + `attestation.json.sig` are an Ed25519-signed
-            statement that these bytes came from commit `${{ github.sha }}` built
-            with the pinned toolchain, twice, identically. To check them you need
-            only `bash`, `openssl` and a checkout — no stellar-cli, no Docker:
-
-            ```sh
-            git clone https://github.com/${{ github.repository }} && cd streampay
-            scripts/verify_wasm.sh path/to/streampay_contract.wasm \
-              --tag ${{ github.ref_name }} --require-repro
-            ```
-
-            The signature is checked against `attestations/signing-key.pub` in
-            **your** checkout, never against anything downloaded with the
-            artifact. To close the remaining gap (a swapped public key), pin the
-            fingerprint published below:
-
-            * **Signing key fingerprint**: `sha256:${{ env.key_fingerprint }}`
-
-            ```sh
-            scripts/verify_wasm.sh path/to/streampay_contract.wasm \
-              --tag ${{ github.ref_name }} --require-repro \
-              --fingerprint sha256:${{ env.key_fingerprint }}
-            ```
-
-            ### Rebuild it yourself
-
-            ```sh
-            # Reproducible double build in the pinned hermetic toolchain
-            scripts/reproducible_build.sh --ref ${{ github.ref_name }}
-
-            # Or a single build against the published digest
-            scripts/verify_reproducible_build.sh ${{ github.ref_name }} ${{ steps.digest.outputs.hash }}
-            ```
-
-            Or verify with the reproducible build action:
-            ```yaml
-            - uses: Neziahtech/streampay/.github/actions/verify-reproducible-build@${{ github.ref_name }}
-              with:
-                tag: ${{ github.ref_name }}
-                expected_digest: ${{ steps.digest.outputs.hash }}
-            ```
-
-            Before calling `execute_upgrade`, operators must verify that:
-            1. The active on-chain contract bytecode hash matches the old release.
-            2. The proposed new Wasm hash in `pending_upgrade` matches the new release digest `${{ steps.digest.outputs.hash }}`.
-
-            Verify the digest above matches before deploying.
+          body_path: release-notes.md
 
       # The release assets are the primary channel; the in-repo mirror is what
       # makes `verify_wasm.sh --offline` work from a plain checkout. A push to a
