@@ -430,7 +430,7 @@ export default function StreamDetailClient({
         </section>
       )}
 
-      <StreamTimeline stream={stream} decimals={assetMeta?.decimals ?? 7} />
+      <StreamTimeline stream={stream} walletAddress={address} decimals={assetMeta?.decimals} />
 
       <p>
         <Link href="/">← All streams</Link>
